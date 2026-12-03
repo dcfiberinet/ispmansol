@@ -150,16 +150,35 @@ for try in 1 2 3; do
     "$SZ" x -y -p"$PW" -o"$EXD" "$PKG" >/dev/null 2>&1 || true
   fi
 
-  if find "$EXD" -maxdepth 3 -name install.sh 2>/dev/null | grep -q .; then got=1; break; fi
+  # A correct password extracts files; a wrong one extracts nothing. (install.sh may be inside an inner .zip,
+  # so we check for ANY extracted file here, not install.sh specifically — that is unpacked below.)
+  if [ -n "$(find "$EXD" -mindepth 1 -print -quit 2>/dev/null)" ]; then got=1; break; fi
   msg="That password did not work (attempt $try of 3)."
   if [ "$HAS_TTY" -eq 1 ]; then printf '%s\n' "$msg" >/dev/tty; else printf '%s\n' "$msg" >&2; fi
 done
-[ "$got" -eq 1 ] || die "Could not open the package. The password may be wrong."
+[ "$got" -eq 1 ] || die "Could not open the package — the password may be wrong, or the installed RAR tool cannot read this archive."
 # clear the password from memory
 PW=""; unset PW RAR_PASSWORD 2>/dev/null || true
 
+# ---- if the files were wrapped in a .zip, unpack that too ----
+if ! find "$EXD" -name install.sh -print -quit 2>/dev/null | grep -q .; then
+  Z="$(find "$EXD" -name '*.zip' -print -quit 2>/dev/null || true)"
+  if [ -n "$Z" ]; then
+    say "The package contains a .zip — unpacking it"
+    UZD="$EXD/_unzipped"; mkdir -p "$UZD"
+    if command -v unzip >/dev/null 2>&1; then unzip -o -q "$Z" -d "$UZD"
+    elif command -v 7z   >/dev/null 2>&1; then 7z  x -y -o"$UZD" "$Z" >/dev/null 2>&1 || true
+    elif command -v 7zz  >/dev/null 2>&1; then 7zz x -y -o"$UZD" "$Z" >/dev/null 2>&1 || true
+    elif command -v python3 >/dev/null 2>&1; then python3 -m zipfile -e "$Z" "$UZD" 2>/dev/null || true
+    else
+      command -v apt-get >/dev/null 2>&1 && apt-get install -y unzip >/dev/null 2>&1 && unzip -o -q "$Z" -d "$UZD" || true
+    fi
+  fi
+fi
+
 # ---- find install.sh, make it executable ----
-INSTALL_SH="$(find "$EXD" -maxdepth 3 -name install.sh | head -1)"
+INSTALL_SH="$(find "$EXD" -name install.sh | head -1)"
+[ -n "$INSTALL_SH" ] || die "The package opened, but install.sh was not found inside it. The .rar should contain the ISPdash files (app.py, install.sh, ...) or the ISPdash .zip."
 SRCDIR="$(dirname "$INSTALL_SH")"
 say "Making the installer executable"
 chmod +x "$INSTALL_SH"
