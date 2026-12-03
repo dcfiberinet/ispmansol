@@ -39,8 +39,20 @@ INSTALL_ARGS="${INSTALL_ARGS:-}"
 
 say(){ printf '\n\033[1;36m==>\033[0m %s\n' "$*"; }
 die(){ printf '\n\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
+# ask "Question" "default"  ->  prints the answer (the default when Enter is pressed or there is no terminal)
+ask(){
+  local ans=""
+  if [ "${HAS_TTY:-0}" -eq 1 ]; then
+    printf '%s [%s]: ' "$1" "$2" >/dev/tty
+    read -r ans </dev/tty || ans=""
+  fi
+  printf '%s' "${ans:-$2}"
+}
 
 [ "$(id -u)" -eq 0 ] || die "Please run as root, e.g.  sudo bash $0   (or  curl ... | sudo bash )"
+
+# is there a real terminal to ask questions on? (works even when piped from curl)
+if ( exec 3<>/dev/tty ) 2>/dev/null; then HAS_TTY=1; else HAS_TTY=0; fi
 
 AUTH=()
 [ -n "$GITHUB_TOKEN" ] && AUTH=(-H "Authorization: Bearer $GITHUB_TOKEN")
@@ -115,9 +127,6 @@ fi
 say "Downloaded $(( $(wc -c < "$PKG") / 1024 )) KB"
 
 # ---- ask for the password and extract (up to 3 tries) ----
-# probe for a usable terminal once (works even when the script is piped from curl)
-if ( exec 3<>/dev/tty ) 2>/dev/null; then HAS_TTY=1; else HAS_TTY=0; fi
-
 EXD="$TMP/files"; mkdir -p "$EXD"
 got=0
 for try in 1 2 3; do
@@ -149,14 +158,38 @@ done
 # clear the password from memory
 PW=""; unset PW RAR_PASSWORD 2>/dev/null || true
 
-# ---- find install.sh, make it executable, run it ----
+# ---- find install.sh, make it executable ----
 INSTALL_SH="$(find "$EXD" -maxdepth 3 -name install.sh | head -1)"
 SRCDIR="$(dirname "$INSTALL_SH")"
 say "Making the installer executable"
 chmod +x "$INSTALL_SH"
 
+# ---- installation options (user-defined; Enter accepts the default) ----
+RUN_ENV=()
+if [ -n "$INSTALL_ARGS" ]; then
+  # caller passed options straight in (non-interactive) — use them as-is
+  ARGS="$INSTALL_ARGS"
+  [ -n "${HTTPS_NAME:-}" ] && RUN_ENV+=("HTTPS_NAME=$HTTPS_NAME")
+  [ -n "${PORTAL_PORT:-}" ] && RUN_ENV+=("PORTAL_PORT=$PORTAL_PORT")
+elif [ "$HAS_TTY" -eq 1 ]; then
+  say "Installation options — press Enter to accept each default"
+  PORT_IN="$(ask 'Dashboard port' '8080')"
+  DIR_IN="$(ask 'Install folder' '/opt/ispdash')"
+  SVC_IN="$(ask 'Service name (give a separate copy its own)' 'ispdash')"
+  HNAME_IN="$(ask 'HTTPS name, e.g. dashboard.internal (blank = plain HTTP)' "${HTTPS_NAME:-}")"
+  PPORT_IN="$(ask 'Customer portal port (0 turns it off)' "${PORTAL_PORT:-8090}")"
+  ARGS="$PORT_IN $DIR_IN $SVC_IN"
+  [ -n "$HNAME_IN" ] && RUN_ENV+=("HTTPS_NAME=$HNAME_IN")
+  RUN_ENV+=("PORTAL_PORT=$PPORT_IN")
+else
+  # no terminal and no INSTALL_ARGS: fall back to install.sh defaults, but still honour any env vars set
+  ARGS=""
+  [ -n "${HTTPS_NAME:-}" ] && RUN_ENV+=("HTTPS_NAME=$HTTPS_NAME")
+  [ -n "${PORTAL_PORT:-}" ] && RUN_ENV+=("PORTAL_PORT=$PORTAL_PORT")
+fi
+
 say "Running the installer"
-( cd "$SRCDIR" && ./install.sh $INSTALL_ARGS )
+( cd "$SRCDIR" && env "${RUN_ENV[@]}" ./install.sh $ARGS )
 
 say "Finished. Cleaning up the temporary files."
 # the EXIT trap removes $TMP
